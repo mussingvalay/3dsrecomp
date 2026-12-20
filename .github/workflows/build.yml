@@ -42,6 +42,21 @@ jobs:
           python3 tools/import_system_archives.py \
             "$RUNNER_TEMP/azahar"
 
+      - name: Inspect MK7 NCCH flags
+        run: |
+          python3 - <<'PY'
+          import os
+
+          path = "/Users/runner/work/_temp/mk7.3ds"
+
+          with open(path, "rb") as f:
+              header = f.read(0x200)
+
+          print("File size:", os.path.getsize(path))
+          print("Header magic:", header[0x100:0x104])
+          print("Header flags:", header[0x188:0x190].hex())
+          PY
+          
       - name: Recompile and build MK7 host
         run: |
           python3 tools/port.py \
