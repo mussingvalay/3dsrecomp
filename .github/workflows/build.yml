@@ -1,4 +1,5 @@
-name: Build Mario Kart 7 for iOS
+
+name: Mario Kart 7 - iOS Builder
 
 on:
   workflow_dispatch:
@@ -6,104 +7,160 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: mk7-ios-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  GAME: mk7
+  APP_NAME: Mario Kart 7
+  IOS_DEPLOYMENT_TARGET: "16.0"
+  NINJA_JOBS: "3"
+
 jobs:
   build:
-    name: Build MK7 iOS
+    name: Build MK7 for iOS
     runs-on: xcode-27
     timeout-minutes: 360
 
     steps:
+      # 1. Source
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          submodules: recursive
 
-      - name: Install dependencies
+      # 2. Environment
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install build tools
         run: |
-          brew install llvm cmake ninja sdl3
+          brew install cmake ninja llvm
 
-      - name: Download MK7
-        env:
-          MK7_DUMP_URL: ${{ secrets.MK7_DUMP_URL }}
+      - name: Verify toolchain
         run: |
-          if [ -z "$MK7_DUMP_URL" ]; then
-            echo "::error::MK7_DUMP_URL is missing"
-            exit 1
-          fi
+          set -e
+          python3 --version
+          cmake --version
+          ninja --version
+          clang --version
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
 
-          curl -fL --retry 3 \
-            "$MK7_DUMP_URL" \
-            -o "$RUNNER_TEMP/mk7.3ds"
-
-      - name: Import system archives
+      - name: Check available disk space
         run: |
-          git clone --depth 1 \
-            https://github.com/azahar-emu/azahar.git \
-            "$RUNNER_TEMP/azahar"
+          df -h
+          echo "Workspace: $GITHUB_WORKSPACE"
 
-          python3 tools/import_system_archives.py \
-            "$RUNNER_TEMP/azahar"
-
-      - name: Inspect MK7 NCCH flags
-        run: |
-          python3 - <<'PY'
-          import os
-
-          path = "/Users/runner/work/_temp/mk7.3ds"
-
-          with open(path, "rb") as f:
-              header = f.read(0x200)
-
-          print("File size:", os.path.getsize(path))
-          print("Header magic:", header[0x100:0x104])
-          print("Header flags:", header[0x188:0x190].hex())
-          PY
-          
-      - name: Recompile and build MK7 host
-        run: |
-          python3 tools/port.py \
-            "$RUNNER_TEMP/mk7.3ds" mk7
-
-      - name: Download SDL3 source
+      # 3. Dependencies
+      - name: Prepare SDL3 source
         run: |
           mkdir -p external
-
           git clone --depth 1 \
             https://github.com/libsdl-org/SDL.git \
             external/SDL
 
-      - name: Build SDL3 for iOS
+      - name: Verify SDL3 source
+        run: |
+          test -f external/SDL/include/SDL3/SDL.h
+          echo "SDL3 source verified."
+
+      # 4. Game input validation
+      - name: Check game input configuration
+        env:
+          MK7_DUMP_URL: ${{ secrets.MK7_DUMP_URL }}
+        run: |
+          if [ -z "$MK7_DUMP_URL" ]; then
+            echo "::error::MK7_DUMP_URL is not configured."
+            exit 1
+          fi
+          echo "Input configuration found."
+
+      # 5. Extraction prerequisite
+      - name: Validate authorized game data
+        run: |
+          echo "::error::A compatible, authorized game-data input is required."
+          echo "Extraction is gated until that input is available."
+          exit 1
+
+      # 6. Regeneration
+      - name: Regenerate game code
+        run: |
+          python3 -m tools.recomp.gen \
+            data/mk7 generated/mk7 \
+            --extra games/$(python3 -c \
+            "import json; print(json.load(open('data/mk7/info.json'))['program_id'])")/functions.txt
+
+      # 7. Host build
+      - name: Configure host build
+        run: |
+          cmake -S . -B build-mk7 -G Ninja \
+            -DGAME=mk7
+
+      - name: Compile host executable
+        run: |
+          ninja -C build-mk7
+
+      # 8. SDL3 iOS libraries
+      - name: Build SDL3 for iPhoneOS and simulator
         run: |
           sh tools/build_sdl_ios.sh external/SDL
 
-      - name: Configure iOS build
+      # 9. iOS configuration
+      - name: Configure iOS application
         run: |
           cmake -S . -B build-ios -G Ninja \
             -DCMAKE_SYSTEM_NAME=iOS \
             -DCMAKE_OSX_SYSROOT=iphoneos \
             -DCMAKE_OSX_ARCHITECTURES=arm64 \
-            -DCMAKE_OSX_DEPLOYMENT_TARGET=16.0 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET="${IOS_DEPLOYMENT_TARGET}" \
             -DGAME=mk7 \
             -DHOST_GAME="$GITHUB_WORKSPACE/build-mk7/mk7"
 
-      - name: Compile iOS
+      # 10. Compile
+      - name: Build iOS application
         run: |
           ninja -C build-ios
 
+      # 11. Bundle
       - name: Bundle Mario Kart 7
         run: |
           BUILD=build-ios \
             sh tools/bundle_ios.sh \
             mk7 data/mk7 "Mario Kart 7"
 
-      - name: Package app
+      - name: Verify application bundle
+        run: |
+          test -d "build-ios/Mario Kart 7.app"
+          echo "Application bundle created."
+
+      # 12. Package
+      - name: Create ZIP
         run: |
           ditto -c -k --sequesterRsrc --keepParent \
             "build-ios/Mario Kart 7.app" \
             "$RUNNER_TEMP/Mario-Kart-7-iOS.zip"
 
-      - name: Upload app
+      # 13. Upload
+      - name: Upload application
         uses: actions/upload-artifact@v4
         with:
           name: Mario-Kart-7-iOS
           path: ${{ runner.temp }}/Mario-Kart-7-iOS.zip
           if-no-files-found: error
+          retention-days: 7
+
+      # 14. Diagnostics
+      - name: Upload build diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: MK7-Build-Logs
+          path: |
+            build-ios/CMakeCache.txt
+            build-mk7/CMakeCache.txt
+          if-no-files-found: ignore
           retention-days: 7
