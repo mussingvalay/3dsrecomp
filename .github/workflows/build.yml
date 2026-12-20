@@ -1,0 +1,94 @@
+name: Build Mario Kart 7 for iOS
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build MK7 iOS
+    runs-on: macos-15
+    timeout-minutes: 360
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          brew install llvm cmake ninja sdl3
+
+      - name: Download MK7
+        env:
+          MK7_DUMP_URL: ${{ secrets.MK7_DUMP_URL }}
+        run: |
+          if [ -z "$MK7_DUMP_URL" ]; then
+            echo "::error::MK7_DUMP_URL is missing"
+            exit 1
+          fi
+
+          curl -fL --retry 3 \
+            "$MK7_DUMP_URL" \
+            -o "$RUNNER_TEMP/mk7.3ds"
+
+      - name: Import system archives
+        run: |
+          git clone --depth 1 \
+            https://github.com/azahar-emu/azahar.git \
+            "$RUNNER_TEMP/azahar"
+
+          python3 tools/import_system_archives.py \
+            "$RUNNER_TEMP/azahar"
+
+      - name: Recompile and build MK7 host
+        run: |
+          python3 tools/port.py \
+            "$RUNNER_TEMP/mk7.3ds" mk7
+
+      - name: Download SDL3 source
+        run: |
+          mkdir -p external
+
+          git clone --depth 1 \
+            https://github.com/libsdl-org/SDL.git \
+            external/SDL
+
+      - name: Build SDL3 for iOS
+        run: |
+          sh tools/build_sdl_ios.sh external/SDL
+
+      - name: Configure iOS build
+        run: |
+          cmake -S . -B build-ios -G Ninja \
+            -DCMAKE_SYSTEM_NAME=iOS \
+            -DCMAKE_OSX_SYSROOT=iphoneos \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=16.0 \
+            -DGAME=mk7 \
+            -DHOST_GAME="$GITHUB_WORKSPACE/build-mk7/mk7"
+
+      - name: Compile iOS
+        run: |
+          ninja -C build-ios
+
+      - name: Bundle Mario Kart 7
+        run: |
+          BUILD=build-ios \
+            sh tools/bundle_ios.sh \
+            mk7 data/mk7 "Mario Kart 7"
+
+      - name: Package app
+        run: |
+          ditto -c -k --sequesterRsrc --keepParent \
+            "build-ios/Mario Kart 7.app" \
+            "$RUNNER_TEMP/Mario-Kart-7-iOS.zip"
+
+      - name: Upload app
+        uses: actions/upload-artifact@v4
+        with:
+          name: Mario-Kart-7-iOS
+          path: ${{ runner.temp }}/Mario-Kart-7-iOS.zip
+          if-no-files-found: error
+          retention-days: 7
