@@ -80,11 +80,34 @@ jobs:
           echo "Input configuration found."
 
       # 5. Extraction prerequisite
-      - name: Validate authorized game data
+
+      - name: Download MK7 game data
+        env:
+          MK7_DUMP_URL: ${{ secrets.MK7_DUMP_URL }}
         run: |
-          echo "::error::A compatible, authorized game-data input is required."
-          echo "Extraction is gated until that input is available."
-          exit 1
+          set -euo pipefail
+
+          if [ -z "$MK7_DUMP_URL" ]; then
+            echo "::error::MK7_DUMP_URL is missing."
+            exit 1
+          fi
+
+          curl -fL --retry 3 \
+            "$MK7_DUMP_URL" \
+            -o "$RUNNER_TEMP/mk7.3ds"
+
+          if [ ! -s "$RUNNER_TEMP/mk7.3ds" ]; then
+            echo "::error::Downloaded game data is empty."
+            exit 1
+          fi
+
+          echo "Game data downloaded."
+          ls -lh "$RUNNER_TEMP/mk7.3ds"
+          
+      - name: Extract and build MK7 host
+        run: |
+          python3 tools/port.py \
+            "$RUNNER_TEMP/mk7.3ds" mk7
 
       # 6. Regeneration
       - name: Regenerate game code
